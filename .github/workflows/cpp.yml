@@ -1,0 +1,51 @@
+name: Test C++ backend
+
+on:
+  push:
+    paths:
+      - 'backend/**'
+      - 'dist/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/cpp.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022"
+          cmake --build build --config Release
+      - name: Test dashboard and eligibility API
+        shell: pwsh
+        run: |
+          $server = Start-Process -FilePath .\build\Release\placepro.exe -PassThru
+          try {
+            $base = 'http://127.0.0.1:8080'
+            $page = $null
+            for ($attempt = 0; $attempt -lt 10; $attempt++) {
+              try { $page = Invoke-WebRequest -Uri $base -TimeoutSec 2; break }
+              catch { Start-Sleep -Seconds 1 }
+            }
+            if ($page.Content -notmatch 'PlacePro') { throw 'Dashboard did not load.' }
+            $payload = @{
+              drive = @{dept = 'CSE'; cgpa = 7.5}
+              students = @(
+                @{id = 'exact'; dept = 'CSE'; cgpa = 7.5},
+                @{id = 'below'; dept = 'CSE'; cgpa = 7.49},
+                @{id = 'other'; dept = 'IT'; cgpa = 9}
+              )
+            }
+            $result = Invoke-RestMethod -Method Post -Uri "$base/api/eligibility" -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Depth 5)
+            if (($result.eligibleIds -join ',') -ne 'exact') { throw 'Eligibility results were incorrect.' }
+            $payload.drive.dept = 'All departments'
+            $result = Invoke-RestMethod -Method Post -Uri "$base/api/eligibility" -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Depth 5)
+            if (($result.eligibleIds -join ',') -ne 'exact,other') { throw 'All-departments eligibility was incorrect.' }
+          } finally {
+            Stop-Process -Id $server.Id -ErrorAction SilentlyContinue
+          }

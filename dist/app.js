@@ -77,7 +77,7 @@ const lookup = (section,id) => records[section].find(row => row.id === id);
 const accepted = () => new Set(records.offers.filter(row => row.status === 'Accepted').map(row => row.student));
 const placed = student => student.status === 'Placed' || accepted().has(student.id);
 const studentStatus = student => placed(student) ? 'Placed' : student.status;
-const eligible = (student,drive) => student.cgpa >= drive.cgpa && (drive.dept === 'All departments' || student.dept === drive.dept);
+const browserEligible = (student,drive) => student.cgpa >= drive.cgpa && (drive.dept === 'All departments' || student.dept === drive.dept);
 const textValue = (row,field) => {
   if (field === 'student') return lookup('students',row.student)?.name ?? 'Unknown student';
   if (field === 'drive') return lookup('drives',row.drive)?.company ?? 'Unknown company';
@@ -213,14 +213,51 @@ function edit(section,id) {
 function detail(section,id) {
   const row=lookup(section,id);
   if (!row) return;
-  let extra='';
-  if (section==='drives') {
-    const matches=records.students.filter(student=>eligible(student,row));
-    extra='<div class="eligibility"><strong>'+matches.length+' eligible '+(matches.length===1?'student':'students')+'</strong><p>'+escape(row.dept)+' · minimum CGPA '+row.cgpa+'</p>'+
-      (matches.length?'<ul>'+matches.map(item=>'<li>'+escape(item.name)+' · '+escape(item.dept)+' · '+item.cgpa+'</li>').join('')+'</ul>':'')+'</div>';
-  }
+  const extra=section==='drives'
+    ? '<div class="eligibility" data-eligibility role="status">Checking eligibility…</div>'
+    : '';
   dialogBody.innerHTML='<h2 id="dialog-title">'+escape(textValue(row,pages[section].columns[0][0]))+'</h2><dl class="details">'+pages[section].columns.slice(1).map(([field,label])=>'<dt>'+label+'</dt><dd>'+escape(textValue(row,field))+'</dd>').join('')+'</dl>'+extra+'<div class="dialog-actions">'+button('Close','data-close','outline')+button('Edit '+pages[section].singular,'data-edit="'+escape(id)+'" data-section="'+section+'"')+'</div>';
   dialog.showModal();
+  const panel=dialogBody.querySelector('[data-eligibility]');
+  if (panel) showEligibility(panel,row);
+}
+
+
+async function showEligibility(panel, drive) {
+  const students = records.students;
+  const useBackend = ['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+  try {
+    let matches;
+    if (useBackend) {
+      const response = await fetch('api/eligibility', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          drive: {dept: drive.dept, cgpa: drive.cgpa},
+          students: students.map(({id,dept,cgpa}) => ({id,dept,cgpa})),
+        }),
+      });
+      if (!response.ok) throw new Error('Eligibility request failed');
+      const {eligibleIds} = await response.json();
+      if (!Array.isArray(eligibleIds)) throw new Error('Invalid eligibility response');
+      const ids = new Set(eligibleIds);
+      matches = students.filter(student => ids.has(student.id));
+    } else {
+      matches = students.filter(student => browserEligible(student,drive));
+    }
+    if (!panel.isConnected || !dialog.open) return;
+    const label = matches.length === 1 ? 'student' : 'students';
+    const list = matches.length
+      ? '<ul>'+matches.map(item=>'<li>'+escape(item.name)+' · '+escape(item.dept)+' · '+escape(item.cgpa)+'</li>').join('')+'</ul>'
+      : '';
+    panel.innerHTML='<strong>'+matches.length+' eligible '+label+'</strong><p>'+escape(drive.dept)+
+      ' · minimum CGPA '+escape(drive.cgpa)+'</p><p>'+
+      (useBackend ? 'Checked by the C++ backend' : 'Checked in the browser · static demo')+'</p>'+list;
+  } catch {
+    if (panel.isConnected && dialog.open) {
+      panel.textContent = 'Eligibility check unavailable. Start the PlacePro C++ server and reload the dashboard.';
+    }
+  }
 }
 
 function csv() {
